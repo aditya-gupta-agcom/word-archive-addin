@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Signing in...</title>
+  <script src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script>
+  <script src="lib/msal-browser.min.js"></script>
+  <script src="config.js"></script>
+</head>
+<body style="font-family: 'Segoe UI', sans-serif; padding: 20px;">
+  <p id="msg">Signing in to Microsoft 365...</p>
+  <script>
+    // Sign-in page opened in a pop-up by the task pane when single sign-on
+    // (Nested App Authentication) is not available, e.g. on Office 2024.
+    // It gets a token and hands it back to the task pane with messageParent.
+    Office.onReady(async () => {
+      const C = window.AGCOM_CONFIG;
+      const scopes = ["https://graph.microsoft.com/" + (C.graphPermission || "Sites.ReadWrite.All")];
+      const send = (obj) => Office.context.ui.messageParent(JSON.stringify(obj));
+      try {
+        const pca = new msal.PublicClientApplication({
+          auth: {
+            clientId: C.clientId,
+            authority: "https://login.microsoftonline.com/" + C.tenantId,
+            redirectUri: location.origin + location.pathname   // this page
+          },
+          cache: { cacheLocation: "localStorage" }
+        });
+        await pca.initialize();
+
+        const result = await pca.handleRedirectPromise();
+        if (result && result.accessToken) {
+          send({ ok: true, token: result.accessToken, expiresOn: result.expiresOn });
+          return;
+        }
+        const accounts = pca.getAllAccounts();
+        if (accounts.length > 0) {
+          try {
+            const r = await pca.acquireTokenSilent({ scopes, account: accounts[0] });
+            send({ ok: true, token: r.accessToken, expiresOn: r.expiresOn });
+            return;
+          } catch (e) { /* fall through to interactive sign-in */ }
+        }
+        await pca.loginRedirect({ scopes });   // comes back to this page
+      } catch (e) {
+        document.getElementById("msg").textContent = "Sign-in failed: " + e.message;
+        send({ ok: false, error: e.message || String(e) });
+      }
+    });
+  </script>
+</body>
+</html>

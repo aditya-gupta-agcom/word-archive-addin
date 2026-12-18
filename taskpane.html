@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AGCOM Archive</title>
+  <script src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script>
+  <script src="lib/msal-browser.min.js"></script>
+  <script src="config.js"></script>
+  <script src="taskpane.js" defer></script>
+  <style>
+    body { font-family: "Segoe UI", sans-serif; font-size: 13px; margin: 0; padding: 14px; color: #222; }
+    h1 { font-size: 16px; margin: 0 0 12px; }
+    .label { color: #666; font-size: 11px; text-transform: uppercase; letter-spacing: .04em; margin-top: 10px; }
+    .value { font-family: Consolas, monospace; word-break: break-all; padding: 4px 0; }
+    button { font: inherit; padding: 8px 14px; margin: 14px 8px 0 0; border: 1px solid #0f6cbd; border-radius: 4px; background: #0f6cbd; color: #fff; cursor: pointer; }
+    button.secondary { background: #fff; color: #0f6cbd; }
+    button:disabled { opacity: .5; cursor: default; }
+    #status { margin-top: 16px; padding: 10px; border-radius: 4px; display: none; }
+    #status.info { display: block; background: #eef4fb; }
+    #status.ok { display: block; background: #e9f6ec; }
+    #status.error { display: block; background: #fdecec; }
+    #status a { color: #0f6cbd; }
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+  <h1>Archive final copy</h1>
+
+  <div class="label">Document number</div>
+  <div class="value" id="docNumber">-</div>
+  <div class="label">Archive file name</div>
+  <div class="value" id="fileName">-</div>
+  <div class="label">Archive folder</div>
+  <div class="value" id="folder">-</div>
+  <div class="label">Last archived</div>
+  <div class="value" id="lastArchived">Not yet archived from this document</div>
+
+  <button id="archiveBtn" disabled>Archive final copy</button>
+  <button id="refreshBtn" class="secondary">Refresh</button>
+  <button id="retryPdfBtn" class="secondary hidden">Retry PDF only</button>
+
+  <div id="status"></div>
+</body>
+</html>
