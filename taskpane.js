@@ -13,6 +13,7 @@
 "use strict";
 
 const C = window.AGCOM_CONFIG;
+const ADDIN_VERSION = "1.1";
 const GRAPH = "https://graph.microsoft.com/v1.0";
 const SCOPES = ["https://graph.microsoft.com/" + (C.graphPermission || "Sites.ReadWrite.All")];
 const SIMPLE_UPLOAD_LIMIT = 4 * 1024 * 1024;   // larger files use an upload session
@@ -26,6 +27,8 @@ Office.onReady((info) => {
   document.getElementById("archiveBtn").onclick = archive;
   document.getElementById("refreshBtn").onclick = refreshPreview;
   document.getElementById("retryPdfBtn").onclick = retryPdf;
+  setText("version", "Add-in version " + ADDIN_VERSION);
+  Office.context.document.addHandlerAsync(Office.EventType.DocumentSelectionChanged, scheduleRefresh);
   refreshPreview();
 });
 
@@ -60,32 +63,68 @@ class UserError extends Error {}
 // ---------------------------------------------------------------------------
 
 async function readDocInfo() {
-  return Word.run(async (ctx) => {
-    const custom = ctx.document.properties.customProperties;
-    const typeProp = custom.getItemOrNullObject(C.docTypeProperty);
-    const urlProp = custom.getItemOrNullObject("AGCOM.ArchiveUrl");
-    const nameProp = custom.getItemOrNullObject("AGCOM.ArchivedName");
-    const atProp = custom.getItemOrNullObject("AGCOM.ArchivedAt");
-    const numberCCs = ctx.document.contentControls.getByTag(C.docNumberTag);
-    const subjectCCs = ctx.document.contentControls.getByTag(C.subjectTag);
-
-    [typeProp, urlProp, nameProp, atProp].forEach((p) => p.load("value"));
-    numberCCs.load("items/text");
-    subjectCCs.load("items/text");
+  // Content controls first. Custom properties are read separately, so a problem
+  // there can't stop the document number from being read.
+  const ccInfo = await Word.run(async (ctx) => {
+    const all = ctx.document.contentControls;
+    all.load("items/tag,items/title,items/text");
     await ctx.sync();
-
-    const firstText = (ccs) => (ccs.items.length ? ccs.items[0].text.trim() : "");
-    const propValue = (p) => (p.isNullObject ? "" : String(p.value).trim());
-
-    return {
-      docNumber: firstText(numberCCs),
-      subject: firstText(subjectCCs),
-      typeCode: propValue(typeProp),
-      archivedUrl: propValue(urlProp),
-      archivedName: propValue(nameProp),
-      archivedAt: propValue(atProp)
-    };
+    return all.items.map((cc) => ({ tag: cc.tag || "", title: cc.title || "", text: (cc.text || "").trim() }));
   });
+
+  let props = { typeCode: "", archivedUrl: "", archivedName: "", archivedAt: "" };
+  try {
+    props = await Word.run(async (ctx) => {
+      const custom = ctx.document.properties.customProperties;
+      const typeProp = custom.getItemOrNullObject(C.docTypeProperty);
+      const urlProp = custom.getItemOrNullObject("AGCOM.ArchiveUrl");
+      const nameProp = custom.getItemOrNullObject("AGCOM.ArchivedName");
+      const atProp = custom.getItemOrNullObject("AGCOM.ArchivedAt");
+      [typeProp, urlProp, nameProp, atProp].forEach((p) => p.load("value"));
+      await ctx.sync();
+      const v = (p) => (p.isNullObject ? "" : String(p.value).trim());
+      return { typeCode: v(typeProp), archivedUrl: v(urlProp), archivedName: v(nameProp), archivedAt: v(atProp) };
+    });
+  } catch (e) {
+    console.warn("Could not read custom document properties", e);
+  }
+
+  const number = findControl(ccInfo, C.docNumberTag);
+  const subject = findControl(ccInfo, C.subjectTag);
+  return {
+    docNumber: number.cc ? number.cc.text : "",
+    docNumberFoundBy: number.foundBy,   // "tag", "title" or ""
+    subject: subject.cc ? subject.cc.text : "",
+    controls: ccInfo,
+    ...props
+  };
+}
+
+// Finds a content control by its Tag. If none has that Tag, also accepts one whose
+// Title matches (a common slip in Word's Properties dialog). Ignores letter case.
+function findControl(controls, name) {
+  const key = String(name).toLowerCase();
+  const byTag = controls.find((c) => c.tag.toLowerCase() === key);
+  if (byTag) return { cc: byTag, foundBy: "tag" };
+  const byTitle = controls.find((c) => c.title.toLowerCase() === key);
+  if (byTitle) return { cc: byTitle, foundBy: "title" };
+  return { cc: null, foundBy: "" };
+}
+
+// Explains what the add-in can see when it can't find the number control.
+function describeControls(info) {
+  if (info.controls.length === 0) {
+    return "This document has no content controls at all, so there is nothing tagged " + C.docNumberTag + ". " +
+      "The number in the template is probably plain text or a text box. Replace it with a Plain Text Content Control " +
+      "(Developer tab) and set its Tag to " + C.docNumberTag + ".";
+  }
+  const list = info.controls.slice(0, 10).map((c) =>
+    "&bull; Tag: <b>" + escapeHtml(c.tag || "(empty)") + "</b>, Title: " + escapeHtml(c.title || "(empty)") +
+    ", Text: " + escapeHtml(c.text.slice(0, 40) || "(empty)")).join("<br>");
+  return "No content control has the Tag <b>" + escapeHtml(C.docNumberTag) + "</b>. Content controls found in this document:<br>" +
+    list + (info.controls.length > 10 ? "<br>&hellip;and " + (info.controls.length - 10) + " more" : "") +
+    "<br>In Word: click the number's control > Developer tab > Properties > set <b>Tag</b> (not only Title) to " +
+    escapeHtml(C.docNumberTag) + ", then click Refresh.";
 }
 
 // ---------------------------------------------------------------------------
@@ -162,21 +201,57 @@ function buildNames(info) {
 async function refreshPreview() {
   if (busy) return;
   const btn = document.getElementById("archiveBtn");
+  let info = null;
   try {
-    const info = await readDocInfo();
-    setText("docNumber", info.docNumber || "(not filled in)");
-    setText("lastArchived", info.archivedName ? info.archivedName + "  -  " + info.archivedAt : "Not yet archived from this document");
+    info = await readDocInfo();
+  } catch (e) {
+    setText("docNumber", "-");
+    setText("fileName", "-");
+    setText("folder", "-");
+    btn.disabled = true;
+    showStatus("error", "Could not read the document: " + escapeHtml(e.message || String(e)) +
+      (e.code ? " (code " + escapeHtml(e.code) + ")" : ""));
+    return;
+  }
+
+  setText("docNumber", info.docNumber || "(not found)");
+  setText("lastArchived", info.archivedName ? info.archivedName + "  -  " + info.archivedAt : "Not yet archived from this document");
+
+  if (!info.docNumberFoundBy) {
+    setText("fileName", "-");
+    setText("folder", "-");
+    btn.disabled = true;
+    showStatus("error", describeControls(info));
+    return;
+  }
+
+  try {
     const names = buildNames(info);
     setText("fileName", names.baseName + ".docx" + (C.savePdf ? "  +  .pdf" : ""));
     setText("folder", C.libraryName + " / " + names.folderSegments.join(" / "));
     btn.disabled = false;
-    if (!partial) showStatus("", "");
+    if (!partial) {
+      if (info.docNumberFoundBy === "title") {
+        showStatus("info", "Found the number by the control's <b>Title</b>. It works, but please also set its <b>Tag</b> to " +
+          escapeHtml(C.docNumberTag) + " in the template.");
+      } else {
+        showStatus("", "");
+      }
+    }
   } catch (e) {
     setText("fileName", "-");
     setText("folder", "-");
     btn.disabled = true;
-    showStatus("error", escapeHtml(e instanceof UserError ? e.message : "Could not read the document: " + e.message));
+    showStatus("error", escapeHtml(e instanceof UserError ? e.message : "Could not build the file name: " + e.message));
   }
+}
+
+// Re-reads the document a moment after the user stops moving around in it,
+// so the preview follows edits without clicking Refresh.
+let refreshTimer = null;
+function scheduleRefresh() {
+  clearTimeout(refreshTimer);
+  refreshTimer = setTimeout(refreshPreview, 1000);
 }
 
 // ---------------------------------------------------------------------------
