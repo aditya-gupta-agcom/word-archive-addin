@@ -13,7 +13,7 @@
 "use strict";
 
 const C = window.AGCOM_CONFIG;
-const ADDIN_VERSION = "1.1";
+const ADDIN_VERSION = "1.2";
 const GRAPH = "https://graph.microsoft.com/v1.0";
 const SCOPES = ["https://graph.microsoft.com/" + (C.graphPermission || "Sites.ReadWrite.All")];
 const SIMPLE_UPLOAD_LIMIT = 4 * 1024 * 1024;   // larger files use an upload session
@@ -65,12 +65,7 @@ class UserError extends Error {}
 async function readDocInfo() {
   // Content controls first. Custom properties are read separately, so a problem
   // there can't stop the document number from being read.
-  const ccInfo = await Word.run(async (ctx) => {
-    const all = ctx.document.contentControls;
-    all.load("items/tag,items/title,items/text");
-    await ctx.sync();
-    return all.items.map((cc) => ({ tag: cc.tag || "", title: cc.title || "", text: (cc.text || "").trim() }));
-  });
+  const ccInfo = await readAllControls();
 
   let props = { typeCode: "", archivedUrl: "", archivedName: "", archivedAt: "" };
   try {
@@ -100,6 +95,33 @@ async function readDocInfo() {
   };
 }
 
+// Older Word API versions only report rich-text content controls; plain-text ones
+// were added in WordApi 1.5. Where 1.5 is available, ask for both types explicitly;
+// otherwise (or if that call fails) fall back to the basic collection.
+async function readAllControls() {
+  const toInfo = (items) => items.map((cc) => ({ tag: cc.tag || "", title: cc.title || "", text: (cc.text || "").trim() }));
+  if (Office.context.requirements.isSetSupported("WordApi", "1.5")) {
+    try {
+      return await Word.run(async (ctx) => {
+        const all = ctx.document.getContentControls({
+          types: [Word.ContentControlType.richText, Word.ContentControlType.plainText]
+        });
+        all.load("items/tag,items/title,items/text");
+        await ctx.sync();
+        return toInfo(all.items);
+      });
+    } catch (e) {
+      console.warn("getContentControls not available, using contentControls", e);
+    }
+  }
+  return Word.run(async (ctx) => {
+    const all = ctx.document.contentControls;
+    all.load("items/tag,items/title,items/text");
+    await ctx.sync();
+    return toInfo(all.items);
+  });
+}
+
 // Finds a content control by its Tag. If none has that Tag, also accepts one whose
 // Title matches (a common slip in Word's Properties dialog). Ignores letter case.
 function findControl(controls, name) {
@@ -114,9 +136,9 @@ function findControl(controls, name) {
 // Explains what the add-in can see when it can't find the number control.
 function describeControls(info) {
   if (info.controls.length === 0) {
-    return "This document has no content controls at all, so there is nothing tagged " + C.docNumberTag + ". " +
-      "The number in the template is probably plain text or a text box. Replace it with a Plain Text Content Control " +
-      "(Developer tab) and set its Tag to " + C.docNumberTag + ".";
+    return "No content controls found in this document. Either the number is plain text or in a text box, " +
+      "or it is in a <b>Plain Text</b> content control, which this version of Word does not report to add-ins. " +
+      "Use a <b>Rich Text</b> content control (Developer tab) with the Tag " + escapeHtml(C.docNumberTag) + ".";
   }
   const list = info.controls.slice(0, 10).map((c) =>
     "&bull; Tag: <b>" + escapeHtml(c.tag || "(empty)") + "</b>, Title: " + escapeHtml(c.title || "(empty)") +
